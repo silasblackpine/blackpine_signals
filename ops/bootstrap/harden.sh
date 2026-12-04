@@ -12,6 +12,9 @@
 #                                is closed and SSH is reachable on tailscale0 only.
 #   TS_HOSTNAME        optional  tailnet hostname (default: current hostname)
 #   KEEP_PUBLIC_SSH    optional  1 = leave port 22 open publicly even with Tailscale
+#   ALLOW_CLASSICAL_KEX optional 1 (default) = also accept curve25519-sha256 after the
+#                                hybrid PQ exchanges, for clients without hybrid KEX;
+#                                0 = hybrid post-quantum key exchange only
 #
 #   ADMIN_USER=bpl ADMIN_PUBKEY="$(cat ~/.ssh/bpl_ed25519.pub)" TS_AUTHKEY=tskey-... \
 #     ssh root@NEW_IP 'bash -s' < ops/bootstrap/harden.sh
@@ -121,9 +124,14 @@ AllowTcpForwarding no
 PermitTunnel no
 LogLevel VERBOSE
 EOF
-# Hybrid post-quantum key exchange only: list every hybrid this OpenSSH supports
-# (mlkem768x25519 on OpenSSH 9.9+/Debian 13, sntrup761x25519 on 9.0+/Ubuntu 24.04),
-# so clients with either one can connect and classical-only exchanges are refused.
+# Key exchange, in preference order: mlkem768x25519 (OpenSSH 9.9+/Debian 13), then
+# sntrup761x25519 (9.0+/Ubuntu 24.04), then – only with ALLOW_CLASSICAL_KEX=1 –
+# classical curve25519-sha256 as a fallback for clients without hybrid KEX
+# (e.g. Windows' built-in OpenSSH 9.5). The server must support at least one hybrid.
+# TODO(pqc): set ALLOW_CLASSICAL_KEX default to 0 once `ssh -vv` from both laptops
+#            shows "kex: algorithm: mlkem768x25519-sha256".
+ALLOW_CLASSICAL_KEX="${ALLOW_CLASSICAL_KEX:-1}"
+[[ "$ALLOW_CLASSICAL_KEX" =~ ^[01]$ ]] || { log ERROR "ALLOW_CLASSICAL_KEX must be 0 or 1"; exit 1; }
 KEX=""
 # Capture once: under pipefail, `ssh -Q kex | grep -q` can SIGPIPE ssh (exit 141)
 # and silently drop a supported algorithm.
@@ -132,6 +140,10 @@ for a in mlkem768x25519-sha256 sntrup761x25519-sha512 sntrup761x25519-sha512@ope
     grep -qx "$a" <<<"$SUPPORTED_KEX" && KEX="${KEX:+$KEX,}$a"
 done
 [[ -n "$KEX" ]] || { log ERROR "no hybrid PQ key exchange in this OpenSSH – upgrade before hardening"; exit 1; }
+if [[ "$ALLOW_CLASSICAL_KEX" == 1 ]] && grep -qx curve25519-sha256 <<<"$SUPPORTED_KEX"; then
+    KEX="$KEX,curve25519-sha256"
+    log WARN "ALLOW_CLASSICAL_KEX=1: curve25519-sha256 accepted as a non-PQ fallback"
+fi
 echo "KexAlgorithms $KEX" >> /etc/ssh/sshd_config.d/10-bpl-hardening.conf
 log INFO "sshd KexAlgorithms: $KEX"
 # cloud-init drop-ins can re-enable passwords; neutralise them.

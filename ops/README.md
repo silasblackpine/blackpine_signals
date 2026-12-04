@@ -27,7 +27,7 @@ Read first: `uid0-accounts`, `authorized-keys`, `ld-preload`, `cron`,
 
 ## bootstrap/harden.sh — fresh-VPS hardening
 
-For a **new** Debian 13 or Ubuntu 24.04 instance only. SSH is pinned to hybrid post-quantum key exchange (mlkem768x25519 on Debian 13, sntrup761x25519 on Ubuntu 24.04), so connect from an OpenSSH 9.0+ client. Idempotent; logs to
+For a **new** Debian 13 or Ubuntu 24.04 instance only. SSH key exchange prefers hybrid post-quantum: mlkem768x25519 (Debian 13), then sntrup761x25519 (Debian 13 and Ubuntu 24.04). With `ALLOW_CLASSICAL_KEX=1` (the default for now) classical `curve25519-sha256` is accepted last, as a fallback; set `ALLOW_CLASSICAL_KEX=0` for hybrid-only once every admin client negotiates mlkem (check with `ssh -vv`: `kex: algorithm: mlkem768x25519-sha256`). Windows' built-in OpenSSH 9.5 has no hybrid KEX; use Win32-OpenSSH 10.0.0.0p2-Preview or later. Idempotent; logs to
 `/var/log/bpl-harden.log`.
 
 ```bash

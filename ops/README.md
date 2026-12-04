@@ -27,7 +27,7 @@ Read first: `uid0-accounts`, `authorized-keys`, `ld-preload`, `cron`,
 
 ## bootstrap/harden.sh — fresh-VPS hardening
 
-For a **new** Ubuntu 24.04 instance only. Idempotent; logs to
+For a **new** Debian 13 or Ubuntu 24.04 instance only. SSH is pinned to hybrid post-quantum key exchange (mlkem768x25519 on Debian 13, sntrup761x25519 on Ubuntu 24.04), so connect from an OpenSSH 9.0+ client. Idempotent; logs to
 `/var/log/bpl-harden.log`.
 
 ```bash

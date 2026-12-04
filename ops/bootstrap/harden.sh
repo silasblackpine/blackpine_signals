@@ -125,8 +125,11 @@ EOF
 # (mlkem768x25519 on OpenSSH 9.9+/Debian 13, sntrup761x25519 on 9.0+/Ubuntu 24.04),
 # so clients with either one can connect and classical-only exchanges are refused.
 KEX=""
+# Capture once: under pipefail, `ssh -Q kex | grep -q` can SIGPIPE ssh (exit 141)
+# and silently drop a supported algorithm.
+SUPPORTED_KEX="$(ssh -Q kex)"
 for a in mlkem768x25519-sha256 sntrup761x25519-sha512 sntrup761x25519-sha512@openssh.com; do
-    ssh -Q kex | grep -qx "$a" && KEX="${KEX:+$KEX,}$a"
+    grep -qx "$a" <<<"$SUPPORTED_KEX" && KEX="${KEX:+$KEX,}$a"
 done
 [[ -n "$KEX" ]] || { log ERROR "no hybrid PQ key exchange in this OpenSSH – upgrade before hardening"; exit 1; }
 echo "KexAlgorithms $KEX" >> /etc/ssh/sshd_config.d/10-bpl-hardening.conf

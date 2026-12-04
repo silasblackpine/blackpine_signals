@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Hardened bootstrap for a FRESH Ubuntu 24.04 VPS (Black Pine Lab).
+# Hardened bootstrap for a FRESH Debian 13 or Ubuntu 24.04 VPS (Black Pine Lab).
 #
 # Run once as root on a newly provisioned image — never on a host that was
 # compromised. Idempotent: safe to re-run after a partial failure.
@@ -12,6 +12,9 @@
 #                                is closed and SSH is reachable on tailscale0 only.
 #   TS_HOSTNAME        optional  tailnet hostname (default: current hostname)
 #   KEEP_PUBLIC_SSH    optional  1 = leave port 22 open publicly even with Tailscale
+#   ALLOW_CLASSICAL_KEX optional 1 (default) = also accept curve25519-sha256 after the
+#                                hybrid PQ exchanges, for clients without hybrid KEX;
+#                                0 = hybrid post-quantum key exchange only
 #
 #   ADMIN_USER=bpl ADMIN_PUBKEY="$(cat ~/.ssh/bpl_ed25519.pub)" TS_AUTHKEY=tskey-... \
 #     ssh root@NEW_IP 'bash -s' < ops/bootstrap/harden.sh
@@ -29,8 +32,12 @@ trap 'log ERROR "failed at line $LINENO: $BASH_COMMAND (re-run is safe)"' ERR
 
 [[ $EUID -eq 0 ]] || { log ERROR "run as root"; exit 1; }
 . /etc/os-release
-[[ "${ID:-}" == "ubuntu" ]] || { log ERROR "Ubuntu only (got ${ID:-unknown})"; exit 1; }
-[[ "${VERSION_ID:-}" == "24.04" ]] || log WARN "tested on 24.04, got ${VERSION_ID:-?}"
+case "${ID:-}:${VERSION_ID:-}" in
+    debian:13|ubuntu:24.04) ;;
+    debian:*|ubuntu:*) log WARN "tested on Debian 13 and Ubuntu 24.04, got ${ID} ${VERSION_ID:-?}" ;;
+    *) log ERROR "Debian or Ubuntu only (got ${ID:-unknown})"; exit 1 ;;
+esac
+DISTRO="$ID"   # used in the Docker and Tailscale repo URLs
 
 : "${ADMIN_USER:?ADMIN_USER is required}"
 [[ "$ADMIN_USER" =~ ^[a-z_][a-z0-9_-]{0,31}$ ]] || { log ERROR "invalid ADMIN_USER"; exit 1; }
@@ -51,24 +58,24 @@ log INFO "apt: full upgrade + baseline packages"
 apt-get update -q
 apt-get -yq -o Dpkg::Options::=--force-confold full-upgrade
 apt-get -yq install ca-certificates curl gnupg ufw fail2ban unattended-upgrades \
-    apt-listchanges auditd apparmor apparmor-utils needrestart debsums jq
+    apt-listchanges auditd apparmor apparmor-utils needrestart debsums jq sudo python3-systemd
 
 install -m 0755 -d /etc/apt/keyrings
 
 # Docker CE from Docker's signed repo (not the distro's docker.io, not get.docker.com|sh).
 if [[ ! -f /etc/apt/keyrings/docker.asc ]]; then
-    curl -fsSL https://download.docker.com/linux/ubuntu/gpg -o /etc/apt/keyrings/docker.asc
+    curl -fsSL https://download.docker.com/linux/${DISTRO}/gpg -o /etc/apt/keyrings/docker.asc
     chmod a+r /etc/apt/keyrings/docker.asc
 fi
-echo "deb [arch=$(dpkg --print-architecture) signed-by=/etc/apt/keyrings/docker.asc] https://download.docker.com/linux/ubuntu ${VERSION_CODENAME} stable" \
+echo "deb [arch=$(dpkg --print-architecture) signed-by=/etc/apt/keyrings/docker.asc] https://download.docker.com/linux/${DISTRO} ${VERSION_CODENAME} stable" \
     > /etc/apt/sources.list.d/docker.list
 
 # Tailscale from its signed repo.
 if [[ ! -f /usr/share/keyrings/tailscale-archive-keyring.gpg ]]; then
-    curl -fsSL "https://pkgs.tailscale.com/stable/ubuntu/${VERSION_CODENAME}.noarmor.gpg" \
+    curl -fsSL "https://pkgs.tailscale.com/stable/${DISTRO}/${VERSION_CODENAME}.noarmor.gpg" \
         -o /usr/share/keyrings/tailscale-archive-keyring.gpg
 fi
-curl -fsSL "https://pkgs.tailscale.com/stable/ubuntu/${VERSION_CODENAME}.tailscale-keyring.list" \
+curl -fsSL "https://pkgs.tailscale.com/stable/${DISTRO}/${VERSION_CODENAME}.tailscale-keyring.list" \
     -o /etc/apt/sources.list.d/tailscale.list
 
 apt-get update -q
@@ -117,6 +124,28 @@ AllowTcpForwarding no
 PermitTunnel no
 LogLevel VERBOSE
 EOF
+# Key exchange, in preference order: mlkem768x25519 (OpenSSH 9.9+/Debian 13), then
+# sntrup761x25519 (9.0+/Ubuntu 24.04), then – only with ALLOW_CLASSICAL_KEX=1 –
+# classical curve25519-sha256 as a fallback for clients without hybrid KEX
+# (e.g. Windows' built-in OpenSSH 9.5). The server must support at least one hybrid.
+# TODO(pqc): set ALLOW_CLASSICAL_KEX default to 0 once `ssh -vv` from both laptops
+#            shows "kex: algorithm: mlkem768x25519-sha256".
+ALLOW_CLASSICAL_KEX="${ALLOW_CLASSICAL_KEX:-1}"
+[[ "$ALLOW_CLASSICAL_KEX" =~ ^[01]$ ]] || { log ERROR "ALLOW_CLASSICAL_KEX must be 0 or 1"; exit 1; }
+KEX=""
+# Capture once: under pipefail, `ssh -Q kex | grep -q` can SIGPIPE ssh (exit 141)
+# and silently drop a supported algorithm.
+SUPPORTED_KEX="$(ssh -Q kex)"
+for a in mlkem768x25519-sha256 sntrup761x25519-sha512 sntrup761x25519-sha512@openssh.com; do
+    grep -qx "$a" <<<"$SUPPORTED_KEX" && KEX="${KEX:+$KEX,}$a"
+done
+[[ -n "$KEX" ]] || { log ERROR "no hybrid PQ key exchange in this OpenSSH – upgrade before hardening"; exit 1; }
+if [[ "$ALLOW_CLASSICAL_KEX" == 1 ]] && grep -qx curve25519-sha256 <<<"$SUPPORTED_KEX"; then
+    KEX="$KEX,curve25519-sha256"
+    log WARN "ALLOW_CLASSICAL_KEX=1: curve25519-sha256 accepted as a non-PQ fallback"
+fi
+echo "KexAlgorithms $KEX" >> /etc/ssh/sshd_config.d/10-bpl-hardening.conf
+log INFO "sshd KexAlgorithms: $KEX"
 # cloud-init drop-ins can re-enable passwords; neutralise them.
 for f in /etc/ssh/sshd_config.d/*.conf; do
     [[ "$f" == */10-bpl-hardening.conf ]] && continue
@@ -229,6 +258,7 @@ EOF
 cat > /etc/apt/apt.conf.d/52bpl-unattended <<'EOF'
 Unattended-Upgrade::Origins-Pattern {
     "origin=${distro_id},archive=${distro_codename}-security";
+    "origin=Debian,codename=${distro_codename}-security,label=Debian-Security";
     "origin=Docker";
     "origin=Tailscale";
 };

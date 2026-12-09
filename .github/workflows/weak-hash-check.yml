@@ -1,0 +1,16 @@
+name: weak-hash-check
+on:
+  pull_request:
+  push:
+    branches: [main]
+permissions:
+  contents: read
+jobs:
+  ruff-s324:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Block weak hashes in Python (ruff S324 – MD5/SHA-1 used for security)
+        run: pipx run ruff==0.17.6 check --select S324 --isolated --output-format github .

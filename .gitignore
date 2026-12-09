@@ -61,3 +61,12 @@ logs/
 
 # Local dev scripts — manual utilities, not committed
 scripts/
+
+# keys and certificates – never commit
+*.pem
+*.key
+*.p12
+*.pfx
+id_rsa*
+id_ecdsa*
+id_ed25519*
